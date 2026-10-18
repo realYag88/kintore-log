@@ -406,6 +406,27 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
 .lift-foot { margin: 0; font-size: 12px; font-weight: 700; color: var(--muted); font-family: var(--font-num), var(--font-ui); font-variant-numeric: tabular-nums; }
 .lift-foot b { color: var(--fg); }
 .lift-foot-old span { background: var(--bg); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; font-weight: 700; color: var(--muted); font-family: var(--font-num), var(--font-ui); font-variant-numeric: tabular-nums; }
+/* Personal best */
+.pr-badge { font-size: 13px; margin-left: 4px; vertical-align: 1px; }
+.pr-pop { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: var(--scrim); overflow: hidden; padding: 16px; }
+.pr-card {
+  position: relative; z-index: 1;
+  background: var(--surface); border-radius: 28px;
+  padding: 22px 28px 20px; min-width: 230px; max-width: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;
+  box-shadow: var(--shadow);
+  animation: prIn .45s cubic-bezier(.2, 1.4, .4, 1);
+}
+.pr-emo { font-size: 46px; line-height: 1; margin-bottom: 2px; }
+.pr-title { font-size: 20px; letter-spacing: .04em; }
+.pr-name { font-size: 14px; color: var(--muted); font-weight: 700; }
+.pr-detail { font-family: var(--font-num), var(--font-ui); font-size: 15px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pr-detail b { color: var(--fg); font-weight: 800; }
+.confetti { position: absolute; inset: 0; pointer-events: none; }
+.confetti i { position: absolute; top: -14px; left: var(--x); width: 8px; height: 13px; border-radius: 2px; background: var(--c); animation: fall var(--t) cubic-bezier(.3, .2, .6, 1) var(--d) forwards; }
+@keyframes fall { to { transform: translate(var(--dx), 105vh) rotate(var(--r)); } }
+@keyframes prIn { from { transform: scale(.6); opacity: 0; } to { transform: none; opacity: 1; } }
+
 /* Rate sheet */
 .rate-sum { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-top: -6px; font-size: 13px; color: var(--muted); font-weight: 700; }
 .rate-sum b { font-family: var(--font-num); font-weight: 800; font-size: 20px; color: var(--fg); }
@@ -657,6 +678,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
 }
 @media (prefers-reduced-motion: reduce) {
   .sheet { animation: none; }
+  .pr-card { animation: none; }
+  .confetti { display: none; }
   .bar span { transition: none; }
   .tab .ic, .switch, .switch::before { transition: none; }
 }
@@ -901,6 +924,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
   <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
 </div>
 <div class="toast" id="toast" role="status" hidden></div>
+<div class="pr-pop" id="prPop" hidden></div>
 
 <script>
 (() => {
@@ -1170,6 +1194,71 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
     monthBase = { key: mk, total };
   }
 
+  /* ---------- 自己ベスト(最重量・最多回数) ---------- */
+  // 保存はせず、記録からその都度計算する
+  function entriesOf(w) {
+    if (w.v === 2) return rowsOf(w).filter(r => r.reps > 0).map(r => ({ load: rowLoad(r, w.bw), reps: r.reps }));
+    return w.sets.filter(st => st.reps > 0).map(st => ({ load: st.weight || 0, reps: st.reps }));
+  }
+  function historyOf(menuId, before) {
+    const out = [];
+    Object.keys(data.days).forEach(k => {
+      if (k >= before) return;
+      data.days[k].workouts.forEach(x => { if (x.menuId === menuId) out.push(...entriesOf(x)); });
+    });
+    return out;
+  }
+  // その日の記録が、それより前の日の記録を超えているか
+  function prOf(w, k) {
+    const now = entriesOf(w); if (!now.length) return null;
+    const hist = historyOf(w.menuId, k); if (!hist.length) return null; // 初めてのメニューは出さない
+    const prevMax = Math.max(...hist.map(e => e.load)), curMax = Math.max(...now.map(e => e.load));
+    if (curMax > prevMax) return { type: 'weight', from: prevMax, to: curMax };
+    let best = null;
+    now.forEach(e => {
+      // 初めて下げた軽い重さは比べない(軽くして回数を稼いだだけで出さない)
+      if (!hist.some(h => h.load <= e.load)) return;
+      // 同じ重さ以上での最多回数と比べる
+      const prevReps = Math.max(0, ...hist.filter(h => h.load >= e.load).map(h => h.reps));
+      if (e.reps > prevReps && (!best || e.load > best.load || (e.load === best.load && e.reps > best.to))) best = { type: 'reps', load: e.load, from: prevReps, to: e.reps };
+    });
+    return best;
+  }
+  const prSig = pr => pr ? (pr.type === 'weight' ? `w${pr.to}` : `r${pr.load}:${pr.to}`) : '';
+  const loadText = (load, bw) => bw ? (load ? `自重+${fmtN(load)}kg` : '自重') : `${fmtN(load)}kg`;
+  let prTimer = 0;
+  function hidePR() { clearTimeout(prTimer); $('prPop').hidden = true; $('prPop').innerHTML = ''; }
+  function showPR(w, pr) {
+    const box = $('prPop');
+    const detail = pr.type === 'weight'
+      ? `最重量 <b>${loadText(pr.from, w.bw)}</b> → <b>${loadText(pr.to, w.bw)}</b>`
+      : `${loadText(pr.load, w.bw)}で <b>${fmtN(pr.from)}回</b> → <b>${fmtN(pr.to)}回</b>`;
+    const conf = Array.from({ length: 36 }, () => {
+      const c = col(Math.floor(Math.random() * 6));
+      return `<i style="--x:${(Math.random() * 100).toFixed(1)}%;--dx:${(Math.random() * 120 - 60).toFixed(0)}px;--r:${(Math.random() * 720 - 360).toFixed(0)}deg;--t:${(1.4 + Math.random() * 1.2).toFixed(2)}s;--d:${(Math.random() * .35).toFixed(2)}s;--c:${c}"></i>`;
+    }).join('');
+    box.innerHTML = `<div class="confetti" aria-hidden="true">${conf}</div>
+      <div class="pr-card" role="alertdialog" aria-label="自己ベスト更新">
+        <div class="pr-emo" aria-hidden="true">🎉</div>
+        <b class="pr-title">自己ベスト更新!</b>
+        <span class="pr-name">${esc(w.name)}</span>
+        <span class="pr-detail">${detail}</span>
+      </div>`;
+    box.hidden = false;
+    clearTimeout(prTimer);
+    prTimer = setTimeout(hidePR, 3200);
+  }
+  // 入力を終えたときに呼ぶ。同じ記録で何度も出さない
+  function checkPR(w, el) {
+    const pr = prOf(w, cur);
+    const badge = el && el.querySelector('[data-pr]');
+    if (badge) badge.hidden = !pr;
+    const sig = prSig(pr);
+    if (!pr || w._prSig === sig) { w._prSig = sig; return; }
+    w._prSig = sig;
+    showPR(w, pr);
+  }
+
   /* ---------- 共通UI ---------- */
   let toastTimer = 0;
   function toast(text, ms = 2000) {
@@ -1193,6 +1282,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
     const f = onSheetClose; onSheetClose = null; f && f();
   }
   scrim.addEventListener('click', e => { if (e.target === scrim) closeSheet(); });
+  $('prPop').addEventListener('click', hidePR);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && !scrim.hidden) closeSheet(); });
 
   // 2回押しで削除するボタン
@@ -1250,6 +1340,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
     const multi = w.rows.length > 1;
     const assistOpen = !!w.assist || !!w._assistOpen;
     const memoOpen = !!(w.memo || '').trim() || !!w._memoOpen;
+    if (w._prSig == null) w._prSig = prSig(prOf(w, cur)); // 開いた時点の記録ではお祝いしない
 
     const rowHtml = (r, i) => {
       const p = {};
@@ -1274,7 +1365,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
     el.innerHTML = `
       <div class="wo-head">
         <span class="dot"></span>
-        <div class="wo-title"><b>${esc(w.name)}</b><small>${esc(w.cat)}${w.bw ? '・自重' : ''}</small></div>
+        <div class="wo-title"><b>${esc(w.name)}<span class="pr-badge" data-pr aria-label="自己ベスト" ${prOf(w, cur) ? '' : 'hidden'}>👑</span></b><small>${esc(w.cat)}${w.bw ? '・自重' : ''}</small></div>
         <button class="memo-btn" data-act="memo" aria-pressed="${memoOpen}" aria-label="メモ">${MEMO_ICON}</button>
         <button class="memo-btn assist-btn" data-act="assist" aria-pressed="${assistOpen}" aria-label="補助">${HAND}</button>
         <button class="confirm-del" data-act="delwo" aria-label="${esc(w.name)}を削除">${X_ICON}</button>
@@ -1316,6 +1407,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
       inp.addEventListener('change', () => {
         if (f === 'setCount' && r.setCount == null) { r.setCount = 1; inp.value = '1'; syncSets(w); save(); updateSummary(); showCalc(); }
         checkMilestone();
+        checkPR(w, el);
       });
     });
     el.querySelectorAll('[data-act="delrow"]').forEach(b => b.onclick = () => {
@@ -1373,7 +1465,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
     el.innerHTML = `
       <div class="wo-head">
         <span class="dot"></span>
-        <div class="wo-title"><b>${esc(w.name)}</b><small>${esc(w.cat)}${w.bw ? '・自重' : ''}</small></div>
+        <div class="wo-title"><b>${esc(w.name)}<span class="pr-badge" data-pr aria-label="自己ベスト" ${prOf(w, cur) ? '' : 'hidden'}>👑</span></b><small>${esc(w.cat)}${w.bw ? '・自重' : ''}</small></div>
         <button class="confirm-del" data-act="delwo" aria-label="${esc(w.name)}を削除">${X_ICON}</button>
       </div>
       ${prev ? `<p class="prev"><span>前回 ${shortLabel(prev.key)}:${esc(recordText(prev.w))}</span><button class="link-btn" data-act="copyprev">前回をコピー</button></p>` : ''}
@@ -1410,7 +1502,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
           save(); updateSummary(); showTotal();
         });
         inp.addEventListener('focus', () => inp.select());
-        inp.addEventListener('change', () => { if (inp.dataset.f === 'assist' && inp.value === '') inp.value = '0'; checkMilestone(); });
+        inp.addEventListener('change', () => { if (inp.dataset.f === 'assist' && inp.value === '') inp.value = '0'; checkMilestone(); checkPR(w, el); });
       });
       r.querySelector('[data-act="delset"]').onclick = () => { w.sets.splice(i, 1); save(); renderLog(); };
       setsBox.appendChild(r);
@@ -1862,7 +1954,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
         const fs = filledSets(w);
         const v = workoutVolume(w, k, ser);
         return `<div class="day-wo" style="--c:${col(w.color)}">
-          <div class="day-wo-head"><span class="dot"></span>${esc(w.name)}<small>${esc(w.cat)}</small>${fs.length ? `<span class="day-wo-vol">${massText(v)}</span>` : ''}</div>
+          <div class="day-wo-head"><span class="dot"></span>${esc(w.name)}${prOf(w, k) ? '<span class="pr-badge" aria-label="自己ベスト">👑</span>' : ''}<small>${esc(w.cat)}</small>${fs.length ? `<span class="day-wo-vol">${massText(v)}</span>` : ''}</div>
           ${!fs.length ? '<p class="note">記録なし</p>' : w.v === 2 ? `<ul class="set-list"><li>${esc(v2Text(w))}</li></ul>` : `<ul class="set-list">${fs.map(s => `<li>${esc(setText(s, w.bw))}</li>`).join('')}</ul>`}
           ${w.memo ? `<p class="note">${esc(w.memo)}</p>` : ''}
         </div>`;
