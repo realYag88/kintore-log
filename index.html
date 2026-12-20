@@ -988,12 +988,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, .date-pick:fo
   // 図から外した部位は近い場所にまとめる
   const REGION_ALIAS = { triceps: 'biceps', hamstrings: 'quads', glutes: 'quads' };
   const FADE_DAYS = 3; // この日数で白に戻る
+  const KB_MENUS = ['ケトルベルスイング', 'ゴブレットスクワット', 'ケトルベルデッドリフト', 'ターキッシュゲットアップ', 'ケトルベルロウ'];
   function migrate(v) {
     v.meta = v.meta || {};
     v.categories.forEach(c => {
       if (!Array.isArray(c.regions)) c.regions = (NAME_REGIONS[c.name] || []).slice();
       c.regions = [...new Set(c.regions.map(r => REGION_ALIAS[r] || r).filter(r => REGION_NAME[r]))];
     });
+    // ケトルベルを付け足す(1回だけ。あとで消したものは戻さない)
+    if (!v.meta.kettlebell) {
+      let c = v.categories.find(x => x.name === 'ケトルベル');
+      if (!c) { c = { id: uid(), name: 'ケトルベル', color: v.categories.length % 6, regions: [] }; v.categories.push(c); }
+      KB_MENUS.forEach(name => { if (!v.menus.some(m => m.name === name)) v.menus.push({ id: uid(), name, catId: c.id, bw: false }); });
+      v.meta.kettlebell = true;
+    }
     return v;
   }
   const valid = v => v && typeof v === 'object' && Array.isArray(v.categories) && Array.isArray(v.menus) && v.days && typeof v.days === 'object';
